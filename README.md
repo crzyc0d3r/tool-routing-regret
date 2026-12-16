@@ -22,28 +22,18 @@ The included **synthetic** test split has 12 catalog and calendar requests. Thre
 | Always swift | 4/12 | 4/12 | 3/8 | 0.0003750 |
 | Always wordy | 5/12 | 5/12 | 4/8 | 0.0007000 |
 
-The policy abstains on all three requests that every candidate missed. It answers nine requests and makes one avoidable mistake. Request `t10` illustrates why the audit records an incorrect cheap answer as a miss. For `t12`, the correct answer cost $0.002330. Another correct model cost $0.002216, so the avoidable spend was $0.000114.
+The policy abstains on all three requests that every candidate missed. It answers nine requests and makes one avoidable mistake. Request `t10` illustrates why the audit records an incorrect cheap answer as a miss. For `t12`, the correct answer cost USD 0.002330. Another correct model cost USD 0.002216, so the avoidable spend was USD 0.000114.
 
 ## Method
 
 This is an independent implementation of the decision and evaluation stages of [Switchcraft, Microsoft Research](https://www.microsoft.com/en-us/research/project/switchcraft-model-routing-for-agentic-ai/). See [the paper, sections 3.3, 4.2 and Appendix H.6](https://arxiv.org/html/2605.07112v2). The experiment starts with synthetic encoder logits and binary correctness labels. Training the original encoder and judging live tool outputs are outside its scope.
 
-```mermaid
-flowchart TD
-  A[Validate traces] --> B[Profile token costs]
-  A --> C[Fit model probabilities]
-  C --> D[Learn joint failure]
-  B --> E[Select thresholds]
-  D --> E
-  E --> F[Route held-out logits]
-  F --> G[Compare outcomes and cost]
-  H[Held-out labels and usage] --> G
-```
+![The router learns costs and failure probabilities before selecting thresholds. Held-out labels are used only to score decisions.](docs/architecture.svg)
 
 1. **Profile** each model by averaging its observed input and output token counts multiplied by their respective per-million rates and dividing by one million. These estimates are fixed before tuning.
 2. **Calibrate** each raw logit with a fitted sigmoid of an affine function. A second logistic regression on the calibrated vector predicts the chance all models fail. Both estimators minimize mean binary cross entropy plus 0.005 times the squared slope norm. The intercept is free. Deterministic batch descent runs up to 800 iterations, stopping at a maximum absolute gradient of 1e-8. The step uses a curvature bound of 0.01 plus one quarter of the largest squared feature norm including the intercept. A constant target uses zero slopes and one pseudocount for each class. These numerical choices are local to this implementation.
 3. **Select** R and A using all 441 pairs on a 0.05 grid from 0 to 1. Abstain when joint failure probability reaches A. Otherwise choose the lowest profiled price among candidates reaching R, preferring higher confidence then alphabetical order on ties. If none qualifies, choose highest confidence, then lower price, then alphabetical order.
-4. **Constrain** mean profiled price to at most $0.0017 and the fraction of impossible cases caught to at least 55% by default. Optimize decisive accuracy, routing accuracy, answer accuracy and lower price, in that order. Prefer the first ascending pair for an exact tie. A zero budget permits abstaining on everything. The optional local extension `--min-coverage` imposes a service floor. For example, `--budget 0 --min-coverage 0.1` on the included data reports infeasibility.
+4. **Constrain** mean profiled price to at most USD 0.0017 and the fraction of impossible cases caught to at least 55% by default. Optimize decisive accuracy, routing accuracy, answer accuracy and lower price, in that order. Prefer the first ascending pair for an exact tie. A zero budget permits abstaining on everything. The optional local extension `--min-coverage` imposes a service floor. For example, `--budget 0 --min-coverage 0.1` on the included data reports infeasibility.
 5. **Evaluate** each policy on the same held-out requests. Answer accuracy counts every abstention as a failure. Routing accuracy also credits correct abstentions. Decisive cases have at least one right and one wrong candidate. Coverage measures the fraction dispatched. Caught measures abstention among impossible requests. Missing denominators appear as a dash or JSON null. The selection budget constrains estimates on selection data, so actual test spend can differ.
 
 The hindsight oracle sees every realized cost and label. It selects the cheapest correct response, spending zero if all fail. Regret is the selected cost minus that oracle cost on **correct answers only**. The JSON audit also counts missed solvable requests and wasted calls on impossible requests separately.
