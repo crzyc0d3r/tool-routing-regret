@@ -44,6 +44,42 @@ Pass `--traces path/to/experiment.json`. The top-level `prices` object maps each
 
 See [the included data](routing/traces.json) for a complete example. The JSON report includes fitted coefficients, thresholds, fixed-model baselines, probabilities, decisions, profiled prices and observed costs. Recover the fitted models with `Calibration.from_dict(report["calibration"])`.
 
+## Practical Use Cases
+
+Three standalone offline workflows under `use_cases/` apply `routing.data`, `routing.calibrate`, `routing.policy`, and `routing.metrics` to operational model-routing problems beyond the single-budget catalog fixture:
+
+1. **Multi-Tier Support Budget & SLA Pareto Frontier Planner (`use_cases/budget_frontier_planner.py`)**: Sweeps five per-request USD budget tiers (`$0.00005` through `$0.00220`) under explicit abstention (`min_recall=0.70`) and coverage (`min_coverage=0.40`) floors across four customer-support models (`nano_fast`, `budget_verbose`, `mid_concise`, `frontier_specialist`). Uses `profile()`, `calibrate()`, `tune()`, `route()`, and `evaluate()` to expose two unit-price-vs-verbosity rank inversions (where `budget_verbose` has the lowest advertised `$/1M` rate yet higher realized cost than both `nano_fast` and `mid_concise`), report infeasible budget/SLA pairs explicitly, extract the deduplicated non-dominated Pareto frontier (`3` distinct operating points from `4` feasible tiers on default `seed=42`), and compare against fixed models and a symmetric 441-point unit-price raw-logit heuristic.
+2. **Provider Rate-Card Shock & Confidence-Drift Recalibration Audit (`use_cases/pricing_and_drift_recalibration.py`)**: Models a DevOps incident-triage gateway hit simultaneously by a 4.5x vendor pricing/verbosity shock on `flash_ops` and post-checkpoint logit calibration drift. Serializes and restores the pre-shift policy via `Calibration.to_dict()` / `Calibration.from_dict()`, then compares three responses on identical post-shift held-out rows: keeping the `stale_policy` (`30.0%` routing accuracy, `8` preventable impossible calls), refreshing token profiles/thresholds only (`reprofile_only`, `67.5%` routing accuracy), and running full Switchcraft recalibration (`full_recalibration`, `97.5%` routing accuracy, `100.0%` impossible recall).
+3. **Multi-Domain Shadow-Rollout Release Gate & Regret Audit (`use_cases/shadow_rollout_regret_audit.py`)**: Evaluates a shadow-mode router across three enterprise ERP tool domains (`inventory_sql`, `approval_workflow`, `compliance_check`) with heterogeneous per-model logit bias via `experiment()`, `route()`, and per-domain `evaluate()` slices. Verifies exact label-free replay and cross-slice accounting conservation, separates true hindsight regret on correct answers (`$0.0000148` mean correct regret) from solvable misses, projects `$259.82` saved per 100k requests (`70.1%` cost reduction vs. fixed `frontier_erp`), and compares apples-to-apples against a selection-tuned raw-logit shadow-gate baseline (`tuned_raw_logit_shadow_gate`, `77.8%` routing accuracy, `8` misses, `HOLD`) while Switchcraft passes all five release gates (`94.4%` routing accuracy, `2` misses, `PROMOTE`).
+
+Run all three use cases offline (no credentials or third-party dependencies). Each module's `run_use_case()` also accepts custom JSON-schema traces via `trace_document` (or `pre_shift_document` / `post_shift_document` for drift recalibration):
+
+```sh
+python -m use_cases
+python -m use_cases --json
+python -m use_cases --only budget_frontier_planner --seed 42 --json
+```
+
+## Benchmarks
+
+Measure wall-clock latency (`time.perf_counter()`), throughput, `gc.collect()`-stabilized isolated `tracemalloc` peak memory, `1x` vs. `2x` trace-volume scaling, and deterministic quality metrics against fair selection-tuned baselines with fixture generation and JSON parsing excluded from timed loops:
+
+```sh
+python -m benchmarks.bench_use_cases
+python -m benchmarks.bench_use_cases --json
+python -m benchmarks.bench_use_cases --runs 10 --seed 42 --scale-factor 2 --json
+```
+
+Measured locally with Python 3.13.9 on Windows (`--runs 6 --warmup 1 --seed 42 --scale-factor 2`, standard library only, deterministic `quality_metrics` invariant across `PYTHONHASHSEED`):
+
+| Use case | Mean (ms) | P50 (ms) | P95 (ms) | Ops/s | Peak KB | 2x Scale Mean (ms) | Baseline & Quality Highlight |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `budget_frontier_planner` | 211.12 | 207.70 | 222.75 | 4.74 | 326.91 | 413.97 | `unit_price_raw_logit_grid` (18.84 ms, 197.88 KB): 4 vs 2 feasible tiers; 20.0% lower cost at matched tiers; 100.0% best routing acc |
+| `pricing_and_drift_recalibration` | 129.64 | 128.44 | 136.01 | 7.71 | 267.88 | 243.94 | `reprofile_only_stale_calibration` (46.80 ms, 69.88 KB): 97.5% vs 67.5% (reprofile-only) vs 30.0% (stale) routing acc; 8 impossible calls prevented |
+| `shadow_rollout_regret_audit` | 127.51 | 127.80 | 130.32 | 7.84 | 293.81 | 253.93 | `tuned_raw_logit_shadow_gate` (32.43 ms, 90.12 KB): 94.4% (`PROMOTE`, 2 misses) vs 77.8% (`HOLD`, 8 misses); 70.1% spend cut vs fixed incumbent |
+
+Timing values vary with hardware and CPU load; `quality_metrics` are deterministic for a fixed `--seed`. All three baselines run full 441-point selection-split grid tuning under the same budget, recall, and coverage constraints as Switchcraft, isolating the value of observed token-volume cost profiling, per-model Platt calibration, and the multivariate joint-failure abstention head. In `budget_frontier_planner`, Switchcraft calls unmodified `routing.policy.tune()` independently per budget tier whereas `unit_price_raw_logit_grid` caches its 441 selection evaluations once across tiers (a conservative timing asymmetry against Switchcraft). Default `scaled_2x` runs `min(runs, max(2, runs // 2))` warmed iterations (`--runs 10+` provides tighter tail percentiles).
+
 ## Code map
 
 | File | Responsibility |
@@ -55,6 +91,15 @@ See [the included data](routing/traces.json) for a complete example. The JSON re
 | `routing/policy.py` | Estimate prices, dispatch, search thresholds and coordinate evaluation |
 | `routing/metrics.py` | Compare with hindsight and score decisions against actual labels |
 | `routing/__main__.py` | Command-line options and text or JSON reports |
+| `use_cases/__init__.py` | Registry and runner API for the practical use cases |
+| `use_cases/__main__.py` | CLI entrypoint supporting text and `--json` execution |
+| `use_cases/_common.py` | Strict input validation, defensive copying, and raw-logit heuristic helpers |
+| `use_cases/budget_frontier_planner.py` | Multi-budget SLA Pareto frontier planner and verbosity-trap baseline comparison |
+| `use_cases/pricing_and_drift_recalibration.py` | Rate-card shock and confidence-drift recalibration audit |
+| `use_cases/shadow_rollout_regret_audit.py` | Multi-domain shadow-rollout release gate and hindsight regret audit |
+| `benchmarks/__init__.py` | Benchmark package entry |
+| `benchmarks/bench_use_cases.py` | Offline wall-clock, memory, scaling, and baseline quality benchmark harness |
 | `tests/test_calibrate.py` | Numerical stability, constant classes and serialization |
 | `tests/test_policy.py` | Price ordering, boundary decisions, tie breaks and feasibility |
 | `tests/test_evaluation.py` | Input rejection, held-out isolation, regret and baseline comparisons |
+| `tests/test_use_cases.py` | End-to-end use-case invariants, validation, copy isolation, determinism, and benchmark CLI tests |
